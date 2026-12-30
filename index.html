@@ -6140,7 +6140,7 @@ let fFail=0;
 async function faces(src,w,h){if(fFail>1)return null;try{const b=await limit(FaceFind.find(src,w,h),45000);fFail=0;return b}catch(e){console.warn('얼굴 수 세기',e);fFail++;return null}}
 function newVideo(){const v=document.createElement('video');v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';return v}
 const once=(e,ok,ms)=>limit(new Promise((r,j)=>{e.addEventListener(ok,r,{once:true});e.addEventListener('error',()=>j(Error('영상 열기 실패')),{once:true})}),ms);
-async function seekTo(v,t){if(Math.abs(v.currentTime-t)<.02&&v.readyState>=2)return;const p=once(v,'seeked',9000);v.currentTime=t;await p}
+async function seekTo(v,t){if(Math.abs(v.currentTime-t)<.02&&v.readyState>=2)return;const p=once(v,'seeked',15000);v.currentTime=t;await p}
 /* ---------- 못 여는 영상을 이 기기 안에서 MP4(H.264)로 바꾸기 ---------- */
 let convP,cw,cseq=0;const cwait={};const vfile=it=>it.conv||it.file;
 async function codec(f){ // 영상 형식 알아보기. 끝까지 받아지지 않은 파일은 'cut'
@@ -6159,6 +6159,7 @@ function converter(){return convP??=(async()=>{
       m.FS.mkdir('/in');m.FS.mount(m.FS.filesystems.WORKERFS,{files:[d.file]},'/in');
       m.exec('-i','/in/'+d.file.name,'-map','0:v:0','-map','0:a:0?','-vf',"scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))',fps=30,format=yuv420p",'-c:v','libx264','-preset','ultrafast','-crf','21','-g','30','-c:a','aac','-ac','2','-b:a','128k','-movflags','+faststart','/o.mp4');
       let o;try{o=m.FS.readFile('/o.mp4')}catch(_){}
+      if(!o||o.length<1000){try{m.FS.unlink('/o.mp4')}catch(_){}m.exec('-i','/in/'+d.file.name,'-map','0:v:0','-an','-vf','scale=-2:720,fps=30,format=yuv420p','-c:v','libx264','-preset','ultrafast','-crf','22','/o.mp4');try{o=m.FS.readFile('/o.mp4')}catch(_){}}
       if(!o||o.length<1000)throw Error(log.slice(-4).join(' / '));postMessage({id:d.id,o},[o.buffer])}catch(x){postMessage({id:d.id,err:String(x&&x.message||x)})}}`;
   cw=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
   cw.onmessage=e=>{const d=e.data,q=cwait[d.id];if(!q)return;if(d.p!=null)return q.p(d.p);delete cwait[d.id];d.err?q.j(Error(d.err)):q.r(d.o)};
@@ -6172,7 +6173,7 @@ async function convert(it,note){
 }
 async function openVideo(it,note){
   try{return await studyVideo(it)}catch(e){console.warn(it.file.name,e.message)}
-  const c=await codec(it.file);if(c==='cut')throw Error('cut');if(c==='read')throw Error('read');
+  const c=await codec(it.file);it.kind=c;if(c==='cut')throw Error('cut');if(c==='read')throw Error('read');
   try{await convert(it,note)}catch(e){console.warn('convert',e.message);throw e.message==='noconv'?e:Error('conv')}
   it.thumb=null;await studyVideo(it);
 }
@@ -6180,26 +6181,29 @@ const WHY={cut:'파일이 끝까지 받아지지 않았어요. 카톡에서 다�
 async function studyVideo(it){
   const v=newVideo();v.muted=true;const u=URL.createObjectURL(vfile(it));
   try{
-    const p=once(v,'loadeddata',20000);v.src=u;v.load();await p;
+    const p=once(v,'loadeddata',40000);v.src=u;v.load();await p;
     if(!v.videoWidth)throw Error('화면 없음');
     if(!isFinite(v.duration)){const q=once(v,'durationchange',8000);v.currentTime=1e7;await q}
     it.dur=v.duration;it.w=v.videoWidth;it.h=v.videoHeight;
-    if(!(it.dur>.5))throw Error('너무 짧음');
-    const n=clamp(Math.round(it.dur/2),3,9);let prev,best=-1;it.pts=[];
-    for(let i=0;i<n;i++){
-      const t=it.dur*(i+.5)/n;await seekTo(v,t);
+    if(!(it.dur>.05))throw Error('길이 없음');
+    const n=clamp(Math.round(it.dur/2),1,9);let prev,best=-Infinity,miss=0;it.pts=[];it.q=null;it.fc=null;
+    const one=async t=>{
       const q=look(v,it.w,it.h);let mv=0;if(prev){for(let k=0;k<q.g.length;k+=7)mv+=Math.abs(q.g[k]-prev[k]);mv/=q.g.length/7}
-      prev=q.g;const s=q.score+Math.min(12,mv/2)-(flag(q)?30:0);it.pts.push([t,s]);
-      if(s>best){best=s;delete q.g;it.q=q;it.thumb&&URL.revokeObjectURL(it.thumb);it.thumb=URL.createObjectURL(await toBlob(shrink(v,it.w,it.h,360),.8))}
-    }
-    it.score=best;it.why=flag(it.q);it.fc=null;
-    for(const[t]of it.pts.filter((_,i)=>i%Math.ceil(n/3)===0)){await seekTo(v,t);const b=await faces(v,it.w,it.h);if(b)it.fc=Math.max(it.fc??0,b.length)}
+      prev=q.g;delete q.g;const s=q.score+Math.min(12,mv/2)-(flag(q)?30:0);it.pts.push([t,s]);
+      if(s>best||!it.q){const b=await toBlob(shrink(v,it.w,it.h,360),.8);best=s;it.q=q;if(b){it.thumb&&URL.revokeObjectURL(it.thumb);it.thumb=URL.createObjectURL(b)}}
+    };
+    // 장면 이동이 안 되는 영상도 버리지 않고, 볼 수 있는 화면만으로 넣음
+    for(let i=0;i<n&&miss<2;i++){const t=it.dur*(i+.5)/n;try{await seekTo(v,t);await one(t)}catch(e){miss++;console.warn(it.file.name,e.message)}}
+    if(!it.q)await one(v.currentTime||0);
+    if(!it.thumb)throw Error('화면 그리기 실패');
+    it.score=best;it.why=flag(it.q);
+    if(!miss)for(const[t]of it.pts.filter((_,i)=>i%Math.ceil(n/3)===0)){try{await seekTo(v,t);const b=await faces(v,it.w,it.h);if(b)it.fc=Math.max(it.fc??0,b.length)}catch(e){break}}
   }finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(u)}
 }
 const defStart=(it,len)=>{const p=it.pts.reduce((a,b)=>b[1]>a[1]?b:a);return clamp(p[0]-len/2,0,Math.max(0,it.dur-len))};
 const vlen=it=>Math.min(it.len??+$('vsec').value,it.dur-(it.start??0));
 const vstart=it=>it.start??defStart(it,vlen(it));
-const dur=it=>it.vid?Math.max(.5,Math.min(vlen(it),it.dur-vstart(it))):+$('psec').value;
+const dur=it=>it.vid?Math.max(Math.min(.5,it.dur),Math.min(vlen(it),it.dur-vstart(it))):+$('psec').value;
 
 /* ---------- 넣기 ---------- */
 async function add(files){
@@ -6221,7 +6225,7 @@ async function add(files){
       if(it.vid)await openVideo(it,t=>$('progT').textContent=`${i+1} / ${list.length} ${f.name}: ${t}`);
       else{const c=await openPhoto(it);it.w=c.width;it.h=c.height;it.q=look(c,it.w,it.h);delete it.q.g;it.score=it.q.score;it.why=flag(it.q);it.box=await faces(c,it.w,it.h);it.fc=it.box&&it.box.length;it.thumb=URL.createObjectURL(await toBlob(shrink(c,it.w,it.h,360),.8))}
       restore(it);for(let k=it.rot||0,n=(it.rot=0);n<k;n++)await spin(it);items.push(it);if(it.vid)await revive(it);
-    }catch(e){bad.push([f.name,it.vid?WHY[e.message]||'열지 못하는 영상이에요':'열지 못하는 사진이에요'])}
+    }catch(e){bad.push([f.name,it.vid?WHY[e.message]||`열지 못하는 영상이에요 (${it.kind||'형식 모름'}, ${e.message})`:`열지 못하는 사진이에요 (${e.message})`])}
     if(i%4===3)await sleep(0);
   }
   $('progB').value=1;say(`${items.length}개를 다 살펴봤어요.`);showBad();lock(false);
@@ -6330,7 +6334,7 @@ function refresh(){
   plan();
   for(const it of items){const r=it.ref;if(!r)continue;
     r.c.classList.toggle('on',it.on);r.c.classList.toggle('has',!!capOf(it));r.b.setAttribute('aria-pressed',it.on);r.ed.hidden=!it.on;
-    r.why.textContent=it.on?'':it.why||(it.dupOf?'비슷한 사진이 있어요':'');
+    r.why.textContent=it.on?'':(it.why&&(it.vid?it.why+' (누르면 넣어요)':it.why))||(it.dupOf?'비슷한 사진이 있어요':'');
     const tt=T(it);r.tg.textContent=tt.length?(tt.length>4&&tt.length===kids.length?'모두':tt.slice(0,4).join(', ')+(tt.length>4?` 외 ${tt.length-4}명`:'')):'';
     if(document.activeElement!==r.ip)r.ip.value=capOf(it);
     if(r.sd)r.sd.textContent=it.vol?`소리 켜짐 ${it.vol}%`:'소리 꺼짐'}
